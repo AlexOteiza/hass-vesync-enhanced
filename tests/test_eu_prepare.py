@@ -27,6 +27,10 @@ def make_fryer(region="EU", unit=TemperatureUnits.CELSIUS):
     device.manager = SimpleNamespace(account_id="test-account")
     device.state = Mock(cook_status="standby")
     device.last_response = None
+    device.min_temp_c, device.max_temp_c = 80, 205
+    device.min_temp_f, device.max_temp_f = 175, 400
+    device.update = AsyncMock(side_effect=lambda: set_status(device, "standby"))
+    device.end = AsyncMock(return_value=True)
     device._build_cook_request.side_effect = lambda recipe: (
         VeSyncTurboBlazeFryer._build_cook_request(device, recipe)
     )
@@ -35,9 +39,18 @@ def make_fryer(region="EU", unit=TemperatureUnits.CELSIUS):
     return device
 
 
+def set_status(device, status):
+    device.last_response = SimpleNamespace(response_data={
+        "code": 0, "result": {"code": 0, "result": {"cookStatus": status}}
+    })
+    device.state.cook_status = "cookStop" if status == "ready" else status
+
+
 class PreparationTests(unittest.IsolatedAsyncioTestCase):
     async def test_eu_prepares_with_physical_confirmation(self):
         device = make_fryer()
+        statuses = iter(("standby", "ready", "ready"))
+        device.update.side_effect = lambda: set_status(device, next(statuses))
         self.assertTrue(await common.fryer_start_cook(device, 80, 1))
         request = device.call_bypassv2_api.await_args.kwargs
         self.assertEqual(request["payload_method"], "startCook")
@@ -46,6 +59,9 @@ class PreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["data"]["startAct"]["cookTemp"], 80)
         self.assertEqual(request["data"]["startAct"]["cookSetTime"], 60)
         device.set_mode_from_recipe.assert_not_awaited()
+        self.assertEqual(common.fryer_cook_status(device), "ready")
+        self.assertTrue(await common.fryer_start_cook(device, 80, 1))
+        device.call_bypassv2_api.assert_awaited_once()
 
     async def test_eu_rejection_is_reported(self):
         device = make_fryer()
@@ -55,6 +71,52 @@ class PreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await common.fryer_start_cook(device, 80, 1))
         self.assertEqual(device.last_response.code, 11000000)
         device.set_mode_from_recipe.assert_not_awaited()
+
+    async def test_unknown_api_code_is_preserved(self):
+        device = make_fryer()
+        device.call_bypassv2_api.return_value = {
+            "code": 0, "result": {"code": 987654321}
+        }
+        self.assertFalse(await common.fryer_start_cook(device, 100, 1))
+        self.assertEqual(device.last_response.code, 987654321)
+        self.assertIn("987654321", device.last_response.message)
+
+    async def test_eu_start_is_idempotent_when_ready_or_running(self):
+        for status in ("ready", "cooking", "heating"):
+            with self.subTest(status=status):
+                device = make_fryer()
+                device.update.side_effect = lambda: set_status(device, status)
+                self.assertTrue(await common.fryer_start_cook(device, 100, 1))
+                device.call_bypassv2_api.assert_not_awaited()
+
+    async def test_eu_paused_program_requires_cancellation(self):
+        device = make_fryer()
+        device.update.side_effect = lambda: set_status(device, "pullOut")
+        self.assertFalse(await common.fryer_start_cook(device, 100, 1))
+        self.assertIn("Cancel", device.last_response.message)
+        self.assertTrue(common.fryer_session_active(device))
+        device.call_bypassv2_api.assert_not_awaited()
+
+    async def test_eu_rejects_out_of_range_temperature_locally(self):
+        device = make_fryer()
+        for temperature in (70, 232):
+            with self.subTest(temperature=temperature):
+                self.assertFalse(await common.fryer_start_cook(device, temperature, 1))
+        device.call_bypassv2_api.assert_not_awaited()
+
+    async def test_eu_does_not_prepare_without_confirmed_status(self):
+        device = make_fryer()
+        device.update.side_effect = lambda: None
+        self.assertFalse(await common.fryer_start_cook(device, 100, 1))
+        device.call_bypassv2_api.assert_not_awaited()
+
+    async def test_eu_cancel_is_idempotent_in_standby(self):
+        device = make_fryer()
+        self.assertTrue(await common.fryer_end_cook(device))
+        device.end.assert_not_awaited()
+        device.update.side_effect = lambda: set_status(device, "ready")
+        self.assertTrue(await common.fryer_end_cook(device))
+        device.end.assert_awaited_once()
 
     async def test_us_preserves_native_start(self):
         device = make_fryer("US", TemperatureUnits.FAHRENHEIT)

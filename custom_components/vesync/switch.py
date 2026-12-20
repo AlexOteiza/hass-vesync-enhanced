@@ -21,9 +21,12 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .common import (
-    fryer_cook_status,
+    device_temp_as_c,
+    device_temp_unit_name,
     fryer_end_cook,
+    fryer_session_active,
     fryer_start_cook,
+    fryer_temperature_range,
     is_air_fryer,
     is_humidifier,
     is_outlet,
@@ -87,8 +90,11 @@ async def _wfon_cook_on(device) -> bool:
     """Start a cook using the staged pending settings (temp in °F)."""
     from . import _wfon_pending
     temp_f = _wfon_pending.get(device, "temp_f")
+    native_temp = (temp_f - 32) * 5 / 9 if device_temp_unit_name(device) == "celsius" else temp_f
+    minimum, maximum = fryer_temperature_range(device)
+    native_temp = min(maximum, max(minimum, round(native_temp)))
     return await fryer_start_cook(device, 
-        (temp_f - 32) * 5 / 9,
+        device_temp_as_c(device, native_temp),
         _wfon_pending.get(device, "time_min"),
         _wfon_pending.get(device, "preset"),
     )
@@ -161,9 +167,7 @@ SENSOR_DESCRIPTIONS: Final[tuple[VeSyncSwitchEntityDescription, ...]] = (
         key="cooking",
         translation_key="cooking",
         device_class=SwitchDeviceClass.SWITCH,
-        is_on=lambda device: fryer_cook_status(device) in (
-            "cooking", "preheating", "heating", "ready"
-        ),
+        is_on=fryer_session_active,
         exists_fn=lambda device: is_air_fryer(device) and hasattr(device, "set_mode_from_recipe"),
         on_fn=_wfon_cook_on,
         off_fn=_wfon_cook_off,
@@ -243,8 +247,8 @@ class VeSyncSwitchEntity(SwitchEntity, VeSyncBaseEntity[VeSyncBaseDevice]):
                 raise HomeAssistantError(self.device.last_response.message)
             raise HomeAssistantError("Unknown error turning off device, no response.")
 
-        self.async_write_ha_state()
         await self.coordinator.async_request_refresh()
+        self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the entity on."""
@@ -253,7 +257,7 @@ class VeSyncSwitchEntity(SwitchEntity, VeSyncBaseEntity[VeSyncBaseDevice]):
                 raise HomeAssistantError(self.device.last_response.message)
             raise HomeAssistantError("Unknown error turning on device, no response.")
 
-        self.async_write_ha_state()
         # Trigger immediate refresh so other entities (sensors, numbers) update
         # without waiting for the next normal poll cycle.
         await self.coordinator.async_request_refresh()
+        self.async_write_ha_state()

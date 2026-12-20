@@ -33,6 +33,9 @@ from homeassistant.helpers.typing import StateType
 from .common import (
     device_temp_unit_name,
     fryer_cook_status,
+    fryer_ready_step,
+    fryer_setpoint_temperature,
+    fryer_setpoint_time,
     is_air_fryer,
     is_humidifier,
     is_outlet,
@@ -63,6 +66,21 @@ def _fryer_status(device: VeSyncBaseDevice) -> str | None:
     """Return the cooking status in Home Assistant's enum format."""
     status = fryer_cook_status(device)
     return AIR_FRYER_MODE_MAP.get(status.lower(), status.lower()) if status else None
+
+
+def _fryer_set_time_minutes(device: VeSyncBaseDevice) -> int | None:
+    """Return the configured program time, including a prepared recipe."""
+    seconds = fryer_setpoint_time(device)
+    return int(seconds // 60) if seconds is not None else None
+
+
+def _fryer_mode(device: VeSyncBaseDevice) -> str | None:
+    """Read the prepared program's mode when available."""
+    if fryer_cook_status(device) == "ready":
+        step = fryer_ready_step(device)
+        if step is not None:
+            return step.get("mode")
+    return device.state.cook_mode
 
 
 def _wfon_cook_started(device):
@@ -249,7 +267,7 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         use_device_temperature_unit=True,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda device: device.state.cook_set_temp,
+        value_fn=fryer_setpoint_temperature,
         exists_fn=is_air_fryer,
     ),
     VeSyncSensorEntityDescription(
@@ -257,7 +275,7 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
         translation_key="cook_set_time",
         device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.MINUTES,
-        value_fn=lambda device: int(device.state.cook_set_time // 60) if getattr(device.state, "cook_set_time", None) else None,
+        value_fn=_fryer_set_time_minutes,
         exists_fn=is_air_fryer,
     ),
     VeSyncSensorEntityDescription(
@@ -279,7 +297,7 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
     VeSyncSensorEntityDescription(
         key="cook_mode",
         translation_key="cook_mode",
-        value_fn=lambda device: getattr(device.state, "cook_mode", None),
+        value_fn=_fryer_mode,
         exists_fn=is_air_fryer,
     ),
     VeSyncSensorEntityDescription(

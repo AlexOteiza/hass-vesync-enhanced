@@ -13,7 +13,20 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .common import is_air_fryer, is_humidifier, is_outlet, is_purifier, fryer_start_cook, fryer_end_cook, fryer_display_preset
+from . import _wfon_pending
+from .common import (
+    device_temp_as_f,
+    device_temp_unit_name,
+    fryer_cook_status,
+    fryer_display_preset,
+    fryer_settings_locked,
+    fryer_start_cook,
+    fryer_temperature_range,
+    is_air_fryer,
+    is_humidifier,
+    is_outlet,
+    is_purifier,
+)
 from .const import (
     HUMIDIFIER_NIGHT_LIGHT_LEVEL_BRIGHT,
     HUMIDIFIER_NIGHT_LIGHT_LEVEL_DIM,
@@ -67,9 +80,6 @@ def _toggle_outlet_nightlight(device: VeSyncBaseDevice, *args) -> Awaitable[bool
 
 
 
-from . import _wfon_pending
-
-
 _ACTIVE_COOK_STATES = ("cooking", "preheating", "heating", "ready")
 
 
@@ -79,23 +89,33 @@ async def _wfon_stage_preset(device, preset: str) -> bool:
     A preset change is an explicit choice — the preset's default temp/time are
     used (this DOES reset time progress, by design).
     """
+    if fryer_settings_locked(device):
+        raise HomeAssistantError("End the current cooking session before changing its settings.")
+    temp_f, time_min = _WFON_PRESET_DEFAULTS[preset]
+    native_temp = (temp_f - 32) * 5 / 9 if device_temp_unit_name(device) == "celsius" else temp_f
+    lower, upper = fryer_temperature_range(device)
+    native_temp = min(upper, max(lower, round(native_temp)))
+    temp_f = device_temp_as_f(device, native_temp)
+    if fryer_cook_status(device) in _ACTIVE_COOK_STATES and not await fryer_start_cook(
+        device, (temp_f - 32) * 5 / 9, time_min, preset
+    ):
+        return False
     _wfon_pending.set(device, "preset", preset)
-    defaults = _WFON_PRESET_DEFAULTS.get(preset)
-    if defaults:
-        temp_f, time_min = defaults
-        _wfon_pending.set(device, "temp_f", temp_f)
-        _wfon_pending.set(device, "time_min", time_min)
-    if getattr(device.state, "cook_status", None) in _ACTIVE_COOK_STATES:
-        temp_f_now = _wfon_pending.get(device, "temp_f")
-        return await fryer_start_cook(device, 
-            (temp_f_now - 32) * 5 / 9,
-            _wfon_pending.get(device, "time_min"),
-            _wfon_pending.get(device, "preset"),
-        )
+    _wfon_pending.set(device, "temp_f", temp_f)
+    _wfon_pending.set(device, "time_min", time_min)
     return True
 
 
-_WFON_PRESET_DEFAULTS = {  # name: (temp_f, time_min) — Cosori CAF-P583S manual defaults
+def _wfon_current_preset(device) -> str:
+    """Return the active preset or the staged preset while idle."""
+    if fryer_cook_status(device) in _ACTIVE_COOK_STATES:
+        active = fryer_display_preset(device)
+        if active is not None:
+            return active
+    return _wfon_pending.get(device, "preset")
+
+
+_WFON_PRESET_DEFAULTS = {  # name: (temp_f, time_min), bounded to the model's range
     "Air Fry":      (375, 15),
     "Broil":        (450, 12),
     "Roast":        (380, 30),
@@ -176,7 +196,7 @@ SELECT_DESCRIPTIONS: list[VeSyncSelectEntityDescription] = [
         icon="mdi:chef-hat",
         exists_fn=lambda device: is_air_fryer(device) and hasattr(device, "set_mode_from_recipe"),
         select_option_fn=_wfon_stage_preset,
-        current_option_fn=lambda device: fryer_display_preset(device) or _wfon_pending.get(device, "preset"),
+        current_option_fn=_wfon_current_preset,
     ),
 ]
 

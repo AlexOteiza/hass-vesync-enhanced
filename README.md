@@ -14,7 +14,7 @@ For air fryers:
 | Entity                                      | Type          | Notes                                                              |
 | ------------------------------------------- | ------------- | ------------------------------------------------------------------ |
 | `switch.<fryer>_cooking`                    | Switch        | Start or prepare with staged settings (on); end or cancel (off).  |
-| `number.<fryer>_cooking_temperature`        | Number        | 175–400°F native, integer step. Stages or live-updates a cook.     |
+| `number.<fryer>_cooking_temperature`        | Number        | Device-native temperature unit and limits, integer step.          |
 | `number.<fryer>_cooking_time`               | Number        | 1–60 min. Stages or live-updates a cook.                           |
 | `select.<fryer>_cooking_preset`             | Select        | 11 presets. Picking one stages its default temp/time.              |
 | `sensor.<fryer>_cooking_mode`               | Sensor        | Current cooking preset name.                                       |
@@ -27,7 +27,9 @@ Behaviour quality-of-life:
 
 - **Setting temperature, time, or preset while cooking** restarts the
   cook with the new value but **preserves remaining time** if you only
-  changed the temperature (and vice versa).
+  changed the temperature (and vice versa), where the device supports it.
+  EU TurboBlaze fryers require cancelling the current program before changing
+  settings and preparing a new one.
 - **Picking a preset auto-fills** that preset's default temp and time.
 - **Dynamic polling**: every 10 seconds while cooking, every 60 seconds
   idle. No fryer? Same behaviour as upstream.

@@ -19,7 +19,20 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .common import is_air_fryer, is_humidifier, fryer_start_cook, fryer_end_cook, device_temp_as_c, device_temp_as_f
+from . import _wfon_pending
+from .common import (
+    device_temp_as_c,
+    device_temp_as_f,
+    device_temp_unit_name,
+    fryer_cook_status,
+    fryer_setpoint_temperature,
+    fryer_setpoint_time,
+    fryer_settings_locked,
+    fryer_start_cook,
+    fryer_temperature_range,
+    is_air_fryer,
+    is_humidifier,
+)
 from .const import VS_DEVICES, VS_DISCOVERY
 from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator
 from .entity import VeSyncBaseEntity
@@ -44,36 +57,39 @@ def _set_mist_level(device: VeSyncBaseDevice, value: float) -> Awaitable[bool]:
 
 
 
-_DEFAULT_TEMP_C = 175.0
-_DEFAULT_TIME_MIN = 15
-_DEFAULT_PRESET = "Air Fry"
-
-
-def _wfon_set_temp(device, value: float):
-    time_min = getattr(device.state, "cook_set_time", None) or _DEFAULT_TIME_MIN
-    preset   = getattr(device.state, "cook_mode", None) or _DEFAULT_PRESET
-    return fryer_start_cook(device, float(value), int(time_min), preset)
-
-
-def _wfon_set_time(device, value: float):
-    temp_c = getattr(device.state, "cook_set_temp", None) or _DEFAULT_TEMP_C
-    preset = getattr(device.state, "cook_mode", None) or _DEFAULT_PRESET
-    return fryer_start_cook(device, float(temp_c), int(value), preset)
-
-
-from . import _wfon_pending
-
-
 _ACTIVE_COOK_STATES = ("cooking", "preheating", "heating", "ready")
 
 
 def _is_cooking(device) -> bool:
-    return getattr(device.state, "cook_status", None) in _ACTIVE_COOK_STATES
+    return fryer_cook_status(device) in _ACTIVE_COOK_STATES
+
+
+def _check_settings_editable(device) -> None:
+    """Reject live setting changes where the fryer needs physical confirmation."""
+    if fryer_settings_locked(device):
+        raise HomeAssistantError("End the current cooking session before changing its settings.")
+
+
+def _temperature_value(device) -> int:
+    """Return the active setpoint or the pending setpoint in the device unit."""
+    value = fryer_setpoint_temperature(device) if _is_cooking(device) else None
+    if value is None:
+        value = _wfon_pending.get(device, "temp_f")
+        if device_temp_unit_name(device) == "celsius":
+            value = (value - 32) * 5 / 9
+    lower, upper = fryer_temperature_range(device)
+    return min(upper, max(lower, round(value)))
+
+
+def _cooking_time_value(device) -> int:
+    """Return the active duration or the staged duration in minutes."""
+    value = fryer_setpoint_time(device) if _is_cooking(device) else None
+    return max(1, int(value) // 60) if value else _wfon_pending.get(device, "time_min")
 
 
 def _current_time_min(device) -> int:
     rem = getattr(device.state, "cook_last_time", None)
-    return int(rem) // 60 if rem else int(_wfon_pending.get(device, "time_min"))
+    return max(1, int(rem) // 60) if rem else int(_wfon_pending.get(device, "time_min"))
 
 
 def _current_temp_c(device) -> float:
@@ -88,25 +104,43 @@ def _current_preset(device) -> str:
 
 
 async def _wfon_stage_temp(device, value: float) -> bool:
-    _wfon_pending.set(device, "temp_f", int(value))
+    _check_settings_editable(device)
+    lower, upper = fryer_temperature_range(device)
+    if not lower <= value <= upper:
+        raise HomeAssistantError(f"Temperature must be between {lower:g} and {upper:g} degrees.")
+    value = round(value)
+    temp_f = device_temp_as_f(device, value)
+    temp_c = device_temp_as_c(device, value)
     if not _is_cooking(device):
+        _wfon_pending.set(device, "temp_f", temp_f)
         return True
-    return await fryer_start_cook(device, 
-        (float(value) - 32) * 5 / 9,
+    if not await fryer_start_cook(
+        device,
+        temp_c,
         _current_time_min(device),
         _current_preset(device),
-    )
+    ):
+        return False
+    _wfon_pending.set(device, "temp_f", temp_f)
+    return True
 
 
 async def _wfon_stage_time(device, value: float) -> bool:
-    _wfon_pending.set(device, "time_min", int(value))
+    _check_settings_editable(device)
+    if not 1 <= value <= 60:
+        raise HomeAssistantError("Cooking time must be between 1 and 60 minutes.")
     if not _is_cooking(device):
+        _wfon_pending.set(device, "time_min", int(value))
         return True
-    return await fryer_start_cook(device, 
+    if not await fryer_start_cook(
+        device,
         _current_temp_c(device),
         int(value),
         _current_preset(device),
-    )
+    ):
+        return False
+    _wfon_pending.set(device, "time_min", int(value))
+    return True
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -136,17 +170,12 @@ NUMBER_DESCRIPTIONS: list[VeSyncNumberEntityDescription] = [
         key="cook_temp",
         translation_key="cook_temp",
         device_class=NumberDeviceClass.TEMPERATURE,
-        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
-        native_min_value_fn=lambda _: 175.0,
-        native_max_value_fn=lambda _: 400.0,
+        native_min_value_fn=lambda device: fryer_temperature_range(device)[0],
+        native_max_value_fn=lambda device: fryer_temperature_range(device)[1],
         native_step=1,
         mode=NumberMode.BOX,
         exists_fn=lambda device: is_air_fryer(device) and hasattr(device, "set_mode_from_recipe"),
-        value_fn=lambda device: (
-            int(round(device_temp_as_f(device, device.state.cook_set_temp)))
-            if getattr(device.state, "cook_set_temp", None) is not None
-            else _wfon_pending.get(device, "temp_f")
-        ),
+        value_fn=_temperature_value,
         set_value_fn=_wfon_stage_temp,
     ),
     VeSyncNumberEntityDescription(
@@ -158,7 +187,7 @@ NUMBER_DESCRIPTIONS: list[VeSyncNumberEntityDescription] = [
         native_step=1,
         mode=NumberMode.BOX,
         exists_fn=lambda device: is_air_fryer(device) and hasattr(device, "set_mode_from_recipe"),
-        value_fn=lambda device: (int(device.state.cook_set_time // 60) if getattr(device.state, "cook_set_time", None) else _wfon_pending.get(device, "time_min")),
+        value_fn=_cooking_time_value,
         set_value_fn=_wfon_stage_time,
     ),
 ]
@@ -233,6 +262,15 @@ class VeSyncNumberEntity(VeSyncBaseEntity, NumberEntity):
     def native_max_value(self) -> float:
         """Return the value reported by the number."""
         return self.entity_description.native_max_value_fn(self.device)
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Expose temperature limits and values in the fryer's native unit."""
+        if self.entity_description.key == "cook_temp":
+            if device_temp_unit_name(self.device) == "celsius":
+                return UnitOfTemperature.CELSIUS
+            return UnitOfTemperature.FAHRENHEIT
+        return self.entity_description.native_unit_of_measurement
 
     async def async_set_native_value(self, value: float) -> None:
         """Set new value."""
