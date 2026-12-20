@@ -207,11 +207,12 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
         key="cook_status",
         translation_key="cook_status",
         device_class=SensorDeviceClass.ENUM,
-        value_fn=lambda device: AIR_FRYER_MODE_MAP.get(
+        value_fn=lambda device: "ready" if getattr(device, "device_type", None) == "CAF-P583S-KEU" and _wfon_pending.get(device, "raw_cook_status") == "ready" else AIR_FRYER_MODE_MAP.get(
             device.state.cook_status.lower(), device.state.cook_status.lower()
         ) if device.state.cook_status else None,
         exists_fn=is_air_fryer,
         options=[
+            "ready",
             "cooking_end",
             "cooking",
             "cooking_stop",

@@ -79,7 +79,7 @@ def _current_time_min(device) -> int:
 def _current_temp_c(device) -> float:
     c = getattr(device.state, "cook_set_temp", None)
     if c is not None:
-        return float(c)
+        return device_temp_as_c(device, c)
     return (_wfon_pending.get(device, "temp_f") - 32) * 5 / 9
 
 

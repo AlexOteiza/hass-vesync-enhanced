@@ -78,6 +78,7 @@ def is_air_fryer(device: VeSyncBaseDevice) -> TypeGuard[VeSyncFryer]:
 # -- Air-fryer cook helpers (TurboBlaze / Dual Blaze native interface) -----
 from dataclasses import replace as _dc_replace
 from pyvesync.const import AirFryerPresets as _AirFryerPresets
+from pyvesync.utils.helpers import Helpers
 
 # Both display form ("Air Fry") and API form ("AirFry") accepted so we can
 # round-trip between the select entity's option names and what the device
@@ -107,9 +108,22 @@ async def fryer_start_cook(device, set_temp_c: float, set_time_min: int,
     set_mode_from_recipe. Returns True on success.
     """
     template = _FRYER_PRESET_BY_NAME.get(preset, _AirFryerPresets.air_fry)
-    target_temp_f = round(set_temp_c * 9 / 5 + 32)
+    # TurboBlaze builds its payload using the device's tempUnit and sends
+    # recipe.target_temp verbatim. Keep the value in that same unit.
+    unit = device_temp_unit_name(device)
+    if unit in ("c", "celsius"):
+        target_temp, recipe_unit = round(set_temp_c), "c"
+    else:
+        target_temp, recipe_unit = round(set_temp_c * 9 / 5 + 32), "f"
     cook_time_sec = int(set_time_min * 60)
-    recipe = _dc_replace(template, target_temp=target_temp_f, cook_time=cook_time_sec)
+    recipe = _dc_replace(template, target_temp=target_temp, temp_unit=recipe_unit,
+                         cook_time=cook_time_sec)
+    if getattr(device, "device_type", None) == "CAF-P583S-KEU":
+        # EU units may require physical Start confirmation. Prepare only.
+        payload = device._build_cook_request(recipe).to_dict()
+        payload["readyStart"] = True
+        response = await device.call_bypassv2_api(payload_method="startCook", data=payload)
+        return Helpers.process_dev_response(_LOGGER, "prepare_cook", device, response) is not None
     return await device.set_mode_from_recipe(recipe)
 
 

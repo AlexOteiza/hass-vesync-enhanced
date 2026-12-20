@@ -1,5 +1,16 @@
 # VeSync Enhanced for Home Assistant
 
+## CAF-P583S-KEU compatibility (community adaptation)
+
+The EU model can reject remote start with `11000000`. This adaptation sends
+`readyStart=true` for the KEU model, which prepares the selected recipe and
+requires pressing Start on the appliance. The cooking status sensor reports
+`ready` when VeSync reports that state. It does not enable unattended heating.
+
+This behavior was verified with one CAF-P583S-KEU account. Firmware and cloud
+behavior may vary. Other models retain their existing start behavior.
+See [the upstream discussion](https://github.com/webdjoe/pyvesync/issues/477).
+
 A drop-in replacement for Home Assistant's built-in `vesync` integration
 that adds first-class support for the **Cosori Dual Blaze (CAF-P583S)**
 air fryer and richer entities for any VeSync air fryer.

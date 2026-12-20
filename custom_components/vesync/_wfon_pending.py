@@ -6,6 +6,7 @@ doesn't kick off a cook on its own.
 """
 
 _DEFAULTS = {"temp_f": 350, "time_min": 15, "preset": "Air Fry",
+             "raw_cook_status": None,
              "cook_end_time": None, "cook_start_time": None, "last_status": None,
              "last_cook_temp_c": None}
 _PENDING: dict[str, dict] = {}

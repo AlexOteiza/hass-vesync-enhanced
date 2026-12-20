@@ -133,6 +133,7 @@
           "preheat_end": "Preheating finished",
           "preheat_stop": "Preheating stopped",
           "pull_out": "Drawer pulled out",
+          "ready": "Ready — press Start",
           "standby": "[%key:common::state::standby%]"
         }
       },

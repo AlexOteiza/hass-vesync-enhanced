@@ -87,6 +87,13 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
                 from . import _wfon_pending
                 for af in self.manager.devices.air_fryers:
                     _wfon_pending.update_tracking(af)
+                    if getattr(af, "device_type", None) == "CAF-P583S-KEU":
+                        try:
+                            response = await af.call_bypassv2_api(payload_method="getAirfryerStatus")
+                            status = (response or {}).get("result", {}).get("result", {}).get("cookStatus")
+                            _wfon_pending.set(af, "raw_cook_status", status)
+                        except VeSyncError:
+                            _wfon_pending.set(af, "raw_cook_status", None)
             except Exception:
                 pass
             self._adjust_interval()
