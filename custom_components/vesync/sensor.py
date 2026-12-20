@@ -30,7 +30,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
-from .common import is_air_fryer, is_humidifier, is_outlet, rgetattr, device_temp_unit_name
+from .common import is_air_fryer, is_humidifier, is_outlet, rgetattr, device_temp_unit_name, requires_physical_start
 from .const import AIR_FRYER_MODE_MAP, VS_DEVICES, VS_DISCOVERY
 from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator
 from .entity import VeSyncBaseEntity
@@ -207,7 +207,7 @@ SENSORS: tuple[VeSyncSensorEntityDescription, ...] = (
         key="cook_status",
         translation_key="cook_status",
         device_class=SensorDeviceClass.ENUM,
-        value_fn=lambda device: "ready" if getattr(device, "device_type", None) == "CAF-P583S-KEU" and _wfon_pending.get(device, "raw_cook_status") == "ready" else AIR_FRYER_MODE_MAP.get(
+        value_fn=lambda device: "ready" if requires_physical_start(device) and _wfon_pending.get(device, "raw_cook_status") == "ready" else AIR_FRYER_MODE_MAP.get(
             device.state.cook_status.lower(), device.state.cook_status.lower()
         ) if device.state.cook_status else None,
         exists_fn=is_air_fryer,

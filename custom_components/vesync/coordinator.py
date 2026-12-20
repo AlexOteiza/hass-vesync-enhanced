@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import UPDATE_INTERVAL, UPDATE_INTERVAL_ENERGY
+from .common import requires_physical_start
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
                 from . import _wfon_pending
                 for af in self.manager.devices.air_fryers:
                     _wfon_pending.update_tracking(af)
-                    if getattr(af, "device_type", None) == "CAF-P583S-KEU":
+                    if requires_physical_start(af):
                         try:
                             response = await af.call_bypassv2_api(payload_method="getAirfryerStatus")
                             status = (response or {}).get("result", {}).get("result", {}).get("cookStatus")

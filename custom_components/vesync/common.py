@@ -78,6 +78,7 @@ def is_air_fryer(device: VeSyncBaseDevice) -> TypeGuard[VeSyncFryer]:
 # -- Air-fryer cook helpers (TurboBlaze / Dual Blaze native interface) -----
 from dataclasses import replace as _dc_replace
 from pyvesync.const import AirFryerPresets as _AirFryerPresets
+from pyvesync.devices.vesynckitchen import VeSyncTurboBlazeFryer
 from pyvesync.utils.helpers import Helpers
 
 # Both display form ("Air Fry") and API form ("AirFry") accepted so we can
@@ -96,6 +97,14 @@ _FRYER_PRESET_BY_NAME = {
     "Frozen":       _AirFryerPresets.frozen,
     "Chicken":      _AirFryerPresets.chicken,
 }
+
+
+def requires_physical_start(device: VeSyncBaseDevice) -> bool:
+    """Whether this fryer's EU region requires confirmation on the appliance."""
+    return (
+        isinstance(device, VeSyncTurboBlazeFryer)
+        and (getattr(device, "device_region", None) or "").upper() == "EU"
+    )
 
 
 async def fryer_start_cook(device, set_temp_c: float, set_time_min: int,
@@ -118,8 +127,8 @@ async def fryer_start_cook(device, set_temp_c: float, set_time_min: int,
     cook_time_sec = int(set_time_min * 60)
     recipe = _dc_replace(template, target_temp=target_temp, temp_unit=recipe_unit,
                          cook_time=cook_time_sec)
-    if getattr(device, "device_type", None) == "CAF-P583S-KEU":
-        # EU units may require physical Start confirmation. Prepare only.
+    if requires_physical_start(device):
+        # EU TurboBlaze fryers require physical Start confirmation. Prepare only.
         payload = device._build_cook_request(recipe).to_dict()
         payload["readyStart"] = True
         response = await device.call_bypassv2_api(payload_method="startCook", data=payload)

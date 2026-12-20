@@ -3,7 +3,8 @@
 ## CAF-P583S-KEU compatibility (community adaptation)
 
 The EU model can reject remote start with `11000000`. This adaptation sends
-`readyStart=true` for the KEU model, which prepares the selected recipe and
+`readyStart=true` for EU TurboBlaze fryers, identified from VeSync's device
+region field. This prepares the selected recipe and
 requires pressing Start on the appliance. The cooking status sensor reports
 `ready` when VeSync reports that state. It does not enable unattended heating.
 
