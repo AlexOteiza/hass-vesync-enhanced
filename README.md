@@ -1,17 +1,5 @@
 # VeSync Enhanced for Home Assistant
 
-## CAF-P583S-KEU compatibility (community adaptation)
-
-The EU model can reject remote start with `11000000`. This adaptation sends
-`readyStart=true` for EU TurboBlaze fryers, identified from VeSync's device
-region field. This prepares the selected recipe and
-requires pressing Start on the appliance. The cooking status sensor reports
-`ready` when VeSync reports that state. It does not enable unattended heating.
-
-This behavior was verified with one CAF-P583S-KEU account. Firmware and cloud
-behavior may vary. Other models retain their existing start behavior.
-See [the upstream discussion](https://github.com/webdjoe/pyvesync/issues/477).
-
 A drop-in replacement for Home Assistant's built-in `vesync` integration
 that adds first-class support for the **Cosori Dual Blaze (CAF-P583S)**
 air fryer and richer entities for any VeSync air fryer.
@@ -25,7 +13,7 @@ For air fryers:
 
 | Entity                                      | Type          | Notes                                                              |
 | ------------------------------------------- | ------------- | ------------------------------------------------------------------ |
-| `switch.<fryer>_cooking`                    | Switch        | Start with staged settings (on); end the cook (off).               |
+| `switch.<fryer>_cooking`                    | Switch        | Start or prepare with staged settings (on); end or cancel (off).  |
 | `number.<fryer>_cooking_temperature`        | Number        | 175–400°F native, integer step. Stages or live-updates a cook.     |
 | `number.<fryer>_cooking_time`               | Number        | 1–60 min. Stages or live-updates a cook.                           |
 | `select.<fryer>_cooking_preset`             | Select        | 11 presets. Picking one stages its default temp/time.              |
@@ -110,9 +98,9 @@ core once more.
 
 ## Caveats
 
-- **Remote start works.** The `startCook` bypassV2 payload with
-  `readyStart=true` is accepted by VeSync's cloud on CAF-P583S
-  (tested on firmware v1.0.15).
+- **Remote start availability varies by region.** EU TurboBlaze fryers are
+  prepared with `readyStart=true` and report `ready` until Start is pressed
+  on the appliance. Verified on CAF-P583S-KEU. See [pyvesync#477](https://github.com/webdjoe/pyvesync/issues/477).
 - **HA restart loses the cooldown ETA tracking.** The in-memory
   cook-end timestamp is reset, and `safe_to_handle_at` will report
   unknown until the next cook ends. Fixable by persisting state, just

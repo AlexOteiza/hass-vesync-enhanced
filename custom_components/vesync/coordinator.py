@@ -12,8 +12,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .common import fryer_cook_status
 from .const import UPDATE_INTERVAL, UPDATE_INTERVAL_ENERGY
-from .common import requires_physical_start
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
     def _adjust_interval(self) -> None:
         """Pick fast vs idle interval based on current air-fryer state."""
         active = any(
-            getattr(getattr(d, "state", None), "cook_status", None) in self._ACTIVE_COOK_STATES
+            fryer_cook_status(d) in self._ACTIVE_COOK_STATES
             for d in self.manager.devices.air_fryers
         )
         target = self._ACTIVE_INTERVAL if active else self._IDLE_INTERVAL
@@ -88,13 +88,6 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
                 from . import _wfon_pending
                 for af in self.manager.devices.air_fryers:
                     _wfon_pending.update_tracking(af)
-                    if requires_physical_start(af):
-                        try:
-                            response = await af.call_bypassv2_api(payload_method="getAirfryerStatus")
-                            status = (response or {}).get("result", {}).get("result", {}).get("cookStatus")
-                            _wfon_pending.set(af, "raw_cook_status", status)
-                        except VeSyncError:
-                            _wfon_pending.set(af, "raw_cook_status", None)
             except Exception:
                 pass
             self._adjust_interval()

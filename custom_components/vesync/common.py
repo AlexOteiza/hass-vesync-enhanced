@@ -1,6 +1,7 @@
 """Common utilities for VeSync Component."""
 
 import logging
+from dataclasses import replace as _dc_replace
 from typing import TypeGuard
 
 from pyvesync.base_devices import VeSyncHumidifier
@@ -9,8 +10,10 @@ from pyvesync.base_devices.fryer_base import VeSyncFryer
 from pyvesync.base_devices.outlet_base import VeSyncOutlet
 from pyvesync.base_devices.purifier_base import VeSyncPurifier
 from pyvesync.base_devices.vesyncbasedevice import VeSyncBaseDevice
-from pyvesync.const import ProductTypes
+from pyvesync.const import AirFryerPresets as _AirFryerPresets, ProductTypes
+from pyvesync.devices.vesynckitchen import VeSyncTurboBlazeFryer
 from pyvesync.devices.vesyncswitch import VeSyncWallSwitch
+from pyvesync.utils.helpers import Helpers
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,11 +79,6 @@ def is_air_fryer(device: VeSyncBaseDevice) -> TypeGuard[VeSyncFryer]:
 
 
 # -- Air-fryer cook helpers (TurboBlaze / Dual Blaze native interface) -----
-from dataclasses import replace as _dc_replace
-from pyvesync.const import AirFryerPresets as _AirFryerPresets
-from pyvesync.devices.vesynckitchen import VeSyncTurboBlazeFryer
-from pyvesync.utils.helpers import Helpers
-
 # Both display form ("Air Fry") and API form ("AirFry") accepted so we can
 # round-trip between the select entity's option names and what the device
 # state reports.
@@ -107,32 +105,48 @@ def requires_physical_start(device: VeSyncBaseDevice) -> bool:
     )
 
 
-async def fryer_start_cook(device, set_temp_c: float, set_time_min: int,
-                           preset: str = "Air Fry") -> bool:
-    """Start a cook on a TurboBlaze-style air fryer.
+def fryer_cook_status(device: VeSyncFryer) -> str | None:
+    """Distinguish a prepared EU fryer from a stopped cook.
 
-    Looks up the preset recipe from pyvesync.const.AirFryerPresets, overrides
-    target_temp (Fahrenheit, converted from the caller's Celsius) and
-    cook_time (seconds, from the caller's minutes), and calls
-    set_mode_from_recipe. Returns True on success.
+    The pinned pyvesync version maps the API's ready status to cookStop.
+    Recover ready from the response already saved during the normal poll.
     """
+    status = device.state.cook_status
+    if requires_physical_start(device) and status == "cookStop":
+        response = rgetattr(device, "last_response.response_data")
+        if (
+            rgetattr(response, "code") == 0
+            and rgetattr(response, "result.code") == 0
+            and rgetattr(response, "result.result.cookStatus") == "ready"
+        ):
+            return "ready"
+    return status
+
+
+async def fryer_start_cook(
+    device: VeSyncFryer, set_temp_c: float, set_time_min: int, preset: str = "Air Fry"
+) -> bool:
+    """Start or prepare a recipe using the device's native temperature unit."""
     template = _FRYER_PRESET_BY_NAME.get(preset, _AirFryerPresets.air_fry)
     # TurboBlaze builds its payload using the device's tempUnit and sends
     # recipe.target_temp verbatim. Keep the value in that same unit.
     unit = device_temp_unit_name(device)
-    if unit in ("c", "celsius"):
+    if unit == "celsius":
         target_temp, recipe_unit = round(set_temp_c), "c"
     else:
         target_temp, recipe_unit = round(set_temp_c * 9 / 5 + 32), "f"
     cook_time_sec = int(set_time_min * 60)
-    recipe = _dc_replace(template, target_temp=target_temp, temp_unit=recipe_unit,
-                         cook_time=cook_time_sec)
+    recipe = _dc_replace(
+        template, target_temp=target_temp, temp_unit=recipe_unit, cook_time=cook_time_sec
+    )
     if requires_physical_start(device):
-        # EU TurboBlaze fryers require physical Start confirmation. Prepare only.
+        # The pinned library does not expose readyStart as a public parameter.
         payload = device._build_cook_request(recipe).to_dict()
         payload["readyStart"] = True
         response = await device.call_bypassv2_api(payload_method="startCook", data=payload)
-        return Helpers.process_dev_response(_LOGGER, "prepare_cook", device, response) is not None
+        return Helpers.process_dev_response(
+            _LOGGER, "prepare_cook", device, response
+        ) is not None
     return await device.set_mode_from_recipe(recipe)
 
 
@@ -152,9 +166,8 @@ def device_temp_unit_name(device) -> str | None:
     if unit is None:
         return None
     name = getattr(unit, "name", None)
-    if name is not None:
-        return name.lower()
-    return str(unit).lower()
+    name = str(name if name is not None else unit).lower()
+    return {"c": "celsius", "f": "fahrenheit"}.get(name, name)
 
 
 def device_temp_as_f(device, value):

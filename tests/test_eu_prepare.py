@@ -1,48 +1,92 @@
-"""Offline regression tests for the EU preparation helper."""
-import ast
-import asyncio
-from dataclasses import replace
-import logging
+"""Offline regression tests for European air-fryer preparation."""
+
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, Mock
 
-from pyvesync.const import AirFryerPresets, TemperatureUnits
-from pyvesync.utils.helpers import Helpers
+from pyvesync.const import TemperatureUnits
+from pyvesync.devices.vesynckitchen import VeSyncTurboBlazeFryer
 
-source = Path(__file__).parents[1] / 'custom_components/vesync/common.py'
-tree = ast.parse(source.read_text(encoding='utf-8'))
-nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-         and n.name in ('fryer_start_cook', 'device_temp_unit_name', 'requires_physical_start')]
-class FakeDevice:
-    device_region = 'EU'
-    device_type = 'arbitrary-eu-model'
-    temp_unit = TemperatureUnits.CELSIUS
-    def _build_cook_request(self, recipe):
-        return SimpleNamespace(to_dict=lambda: {'readyStart': False, 'startAct': {'cookTemp': recipe.target_temp}})
-    async def call_bypassv2_api(self, **kwargs):
-        self.request = kwargs
-        return {'code': 0}
+# common.py has no Home Assistant dependencies. Load it directly so the
+# tests can run with only the integration's pyvesync dependency installed.
+spec = importlib.util.spec_from_file_location(
+    "vesync_common", Path(__file__).parents[1] / "custom_components/vesync/common.py"
+)
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
 
-env = {'_dc_replace': replace, '_AirFryerPresets': AirFryerPresets,
-       '_FRYER_PRESET_BY_NAME': {'Air Fry': AirFryerPresets.air_fry},
-       'Helpers': Helpers, '_LOGGER': logging.getLogger(__name__),
-       'VeSyncTurboBlazeFryer': FakeDevice, 'VeSyncBaseDevice': object}
-exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), env)
 
-class PreparationTests(unittest.TestCase):
-    def test_eu_prepares_with_physical_confirmation(self):
-        from unittest.mock import patch
-        device = FakeDevice()
-        with patch.object(Helpers, 'process_dev_response', return_value={'code': 0}):
-            self.assertTrue(asyncio.run(env['fryer_start_cook'](device, 80, 1)))
-        self.assertEqual(device.request['payload_method'], 'startCook')
-        self.assertIs(device.request['data']['readyStart'], True)
-        self.assertEqual(device.request['data']['startAct']['cookTemp'], 80)
+def make_fryer(region="EU", unit=TemperatureUnits.CELSIUS):
+    device = Mock(spec=VeSyncTurboBlazeFryer)
+    device.device_region = region
+    device.temp_unit = unit
+    device.device_name = "Test fryer"
+    device.device_type = "test-model"
+    device.manager = SimpleNamespace(account_id="test-account")
+    device.state = Mock(cook_status="standby")
+    device.last_response = None
+    device._build_cook_request.side_effect = lambda recipe: (
+        VeSyncTurboBlazeFryer._build_cook_request(device, recipe)
+    )
+    device.call_bypassv2_api = AsyncMock(return_value={"code": 0})
+    device.set_mode_from_recipe = AsyncMock(return_value=True)
+    return device
 
-    def test_region_detection(self):
-        device = FakeDevice()
-        self.assertTrue(env['requires_physical_start'](device))
-        device.device_region = 'US'
-        self.assertFalse(env['requires_physical_start'](device))
-        self.assertFalse(env['requires_physical_start'](SimpleNamespace(device_region='EU')))
+
+class PreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_eu_prepares_with_physical_confirmation(self):
+        device = make_fryer()
+        self.assertTrue(await common.fryer_start_cook(device, 80, 1))
+        request = device.call_bypassv2_api.await_args.kwargs
+        self.assertEqual(request["payload_method"], "startCook")
+        self.assertIs(request["data"]["readyStart"], True)
+        self.assertEqual(request["data"]["tempUnit"], "c")
+        self.assertEqual(request["data"]["startAct"]["cookTemp"], 80)
+        self.assertEqual(request["data"]["startAct"]["cookSetTime"], 60)
+        device.set_mode_from_recipe.assert_not_awaited()
+
+    async def test_eu_rejection_is_reported(self):
+        device = make_fryer()
+        device.call_bypassv2_api.return_value = {
+            "code": 0, "result": {"code": 11000000}
+        }
+        self.assertFalse(await common.fryer_start_cook(device, 80, 1))
+        self.assertEqual(device.last_response.code, 11000000)
+        device.set_mode_from_recipe.assert_not_awaited()
+
+    async def test_us_preserves_native_start(self):
+        device = make_fryer("US", TemperatureUnits.FAHRENHEIT)
+        self.assertTrue(await common.fryer_start_cook(device, 80, 1))
+        recipe = device.set_mode_from_recipe.await_args.args[0]
+        self.assertEqual(recipe.target_temp, 176)
+        self.assertEqual(recipe.temp_unit, "f")
+        self.assertEqual(recipe.cook_time, 60)
+        device.call_bypassv2_api.assert_not_awaited()
+
+    def test_region_detection_uses_device_metadata(self):
+        self.assertTrue(common.requires_physical_start(make_fryer("eu")))
+        self.assertFalse(common.requires_physical_start(make_fryer("US")))
+        self.assertFalse(common.requires_physical_start(make_fryer(None)))
+        self.assertFalse(common.requires_physical_start(SimpleNamespace(device_region="EU")))
+
+    def test_ready_status_uses_existing_poll_response(self):
+        device = make_fryer()
+        device.state.cook_status = "cookStop"
+        device.last_response = SimpleNamespace(response_data={
+            "code": 0, "result": {"code": 0, "result": {"cookStatus": "ready"}}
+        })
+        self.assertEqual(common.fryer_cook_status(device), "ready")
+        device.state.cook_status = "cooking"
+        self.assertEqual(common.fryer_cook_status(device), "cooking")
+        device.state.cook_status = "cookStop"
+        device.last_response.response_data["result"]["result"]["cookStatus"] = "cookStop"
+        self.assertEqual(common.fryer_cook_status(device), "cookStop")
+        device.last_response = None
+        self.assertEqual(common.fryer_cook_status(device), "cookStop")
+        device.call_bypassv2_api.assert_not_awaited()
+
+    def test_temperature_conversion(self):
+        self.assertEqual(common.device_temp_as_c(make_fryer(unit="f"), 176), 80)
+        self.assertEqual(common.device_temp_as_f(make_fryer(unit="c"), 80), 176)
